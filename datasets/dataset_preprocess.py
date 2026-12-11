@@ -26,6 +26,8 @@ class PreprocessRppgDatasets:
         self.landmarks = getattr(args, 'landmarks', 'dlib')
         self.h = args.h
         self.w = args.w
+        self.predictor = getattr(args, 'predictor', 'shape_predictor_68_face_landmarks.dat')
+        self.workers = getattr(args, 'workers', 1)
 
     def read_video(self, frame_path, cur_fps, target_fps=30):
         # read video
@@ -63,10 +65,20 @@ class PreprocessRppgDatasets:
             raise NotImplementedError
 
     def preprocess_UBFC(self):
-        """Convert cropped RGB recordings from a PhysBench UBFC-rPPG archive."""
+        """Prepare a raw UBFC-rPPG directory or convert a cropped PhysBench archive."""
         if not self.output_dir:
             raise ValueError('--output_dir is required for UBFC')
         output_dir = Path(self.output_dir)
+        if Path(self.dataset_dir).is_dir():
+            if self.landmarks != 'dlib':
+                raise ValueError('Raw UBFC uses the EraserTTA dlib alignment')
+            if __package__:
+                from .ubfc_raw import preprocess_raw_ubfc
+            else:
+                from ubfc_raw import preprocess_raw_ubfc
+            preprocess_raw_ubfc(Path(self.dataset_dir), output_dir, Path(self.predictor),
+                                self.h, self.w, self.workers)
+            return
         with h5py.File(self.dataset_dir, 'r') as archive:
             if len(archive) == 0:
                 raise ValueError(f'No recordings found in {self.dataset_dir}')
@@ -148,11 +160,14 @@ class PreprocessRppgDatasets:
 if __name__ == '__main__':
     args = argparse.ArgumentParser()
     args.add_argument('--dataset', type=str, default='')
-    args.add_argument('--dataset_dir', type=str, default='', help='PURE directory or UBFC PhysBench HDF5 archive')
+    args.add_argument('--dataset_dir', type=str, default='', help='PURE directory, raw UBFC DATASET_2 directory, or PhysBench HDF5 archive')
     args.add_argument('--output_dir', type=str, help='directory for converted recordings (PURE defaults to its input root)')
     args.add_argument('--h', type=int, default=128)
     args.add_argument('--w', type=int, default=128)
     args.add_argument('--landmarks', choices=('fan', 'dlib'), default='dlib', help='crop set for PURE')
+    args.add_argument('--predictor', default='shape_predictor_68_face_landmarks.dat',
+                      help='dlib 68-landmark model for raw UBFC')
+    args.add_argument('--workers', type=int, default=1, help='raw UBFC recordings to process in parallel')
     args = args.parse_args()
 
     preprocess = PreprocessRppgDatasets(args)

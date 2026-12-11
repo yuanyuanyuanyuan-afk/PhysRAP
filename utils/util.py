@@ -228,57 +228,32 @@ def crop_faces(IMAGE_SIZE, files, scale, center_sigma=0.0, xy_sigma=0.0, use_fa=
         predictor = dlib.shape_predictor('./shape_predictor_68_face_landmarks.dat')
         detector = dlib.get_frontal_face_detector()
 
-    cs, xs, ys = [], [], []
-    for _, path in tqdm(files):
-        c, x, y = compute_transform(path, predictor, detector=detector,
-                                    scale=scale, fa=fa)
-        cs.append(c)
-        xs.append(x)
-        ys.append(y)
-
-    ## 补全没能检测到人脸帧对应的 c, x, y
-    cs_cut_none = [i for i in cs if i is not None]
-    xs_cut_none = [i for i in xs if i is not None]
-    ys_cut_none = [i for i in ys if i is not None]
-
-    if len(cs_cut_none) < len(cs):
-        print()
-
-    # if len(cs_cut_none) < len(cs) * 0.5:
-    #     print(f'------------ left [{len(cs_cut_none)} / {len(cs)}] frames ', end='')
-    #     return None, None, None
-    if not cs_cut_none:
-        print(f'------------ left [{len(cs_cut_none)} / {len(cs)}] frames ', end='')
+    transforms = (compute_transform(path, predictor, detector=detector, scale=scale, fa=fa)
+                  for _, path in tqdm(files))
+    quads = smoothed_face_quads(transforms, center_sigma, xy_sigma)
+    if quads is None:
         return None, None, None
-
-    cs_mean = np.mean(cs_cut_none, axis=0)
-    xs_mean = np.mean(xs_cut_none, axis=0)
-    ys_mean = np.mean(ys_cut_none, axis=0)
-    for i in range(len(cs)):
-        if cs[i] is None:
-            cs[i] = cs_mean
-        if xs[i] is None:
-            xs[i] = xs_mean
-        if ys[i] is None:
-            ys[i] = ys_mean
+    crops, orig_images = crop_faces_by_quads(IMAGE_SIZE, files, quads)
+    return crops, orig_images, list(quads)
 
 
-    cs = np.stack(cs)
-    xs = np.stack(xs)
-    ys = np.stack(ys)
-    if center_sigma != 0:
-        cs = gaussian_filter1d(cs, sigma=center_sigma, axis=0)
-
-    if xy_sigma != 0:
+def smoothed_face_quads(transforms, center_sigma, xy_sigma):
+    # Use the recording mean for missed detections before temporal smoothing.
+    values = list(transforms)
+    valid = [row for row in values if row[0] is not None]
+    if not valid:
+        return None
+    mean = np.asarray(valid, dtype=float).mean(axis=0)
+    filled = np.asarray([mean if row[0] is None else row for row in values], dtype=float)
+    centers, xs, ys = filled.transpose(1, 0, 2)
+    if center_sigma:
+        centers = gaussian_filter1d(centers, sigma=center_sigma, axis=0)
+    if xy_sigma:
         xs = gaussian_filter1d(xs, sigma=xy_sigma, axis=0)
         ys = gaussian_filter1d(ys, sigma=xy_sigma, axis=0)
+    return np.stack([centers - xs - ys, centers - xs + ys,
+                     centers + xs + ys, centers + xs - ys], axis=1)
 
-    quads = np.stack([cs - xs - ys, cs - xs + ys, cs + xs + ys, cs + xs - ys], axis=1)
-    quads = list(quads)
-
-    crops, orig_images = crop_faces_by_quads(IMAGE_SIZE, files, quads)
-
-    return crops, orig_images, quads
 
 def crop_faces_by_quads(IMAGE_SIZE, files, quads):
     orig_images = []
