@@ -12,6 +12,8 @@ import torch
 import argparse
 import h5py
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import numpy as np
 from tqdm import tqdm
 from scipy.io import loadmat
@@ -20,6 +22,7 @@ class PreprocessRppgDatasets:
     def __init__(self, args) -> None:
         self.dataset = args.dataset
         self.dataset_dir = args.dataset_dir
+        self.output_dir = args.output_dir
         self.h = args.h
         self.w = args.w
 
@@ -54,8 +57,51 @@ class PreprocessRppgDatasets:
     def preprocess(self):
         if self.dataset == 'PURE':
             self.preprocess_PURE()
+        elif self.dataset == 'UBFC':
+            self.preprocess_UBFC()
         else:
             raise NotImplementedError
+
+    def preprocess_UBFC(self):
+        """Convert cropped RGB recordings from a PhysBench UBFC-rPPG archive."""
+        if not self.output_dir:
+            raise ValueError('--output_dir is required for UBFC')
+        output_dir = Path(self.output_dir)
+        with h5py.File(self.dataset_dir, 'r') as archive:
+            if len(archive) == 0:
+                raise ValueError(f'No recordings found in {self.dataset_dir}')
+            for name, recording in tqdm(archive.items(), total=len(archive), desc='UBFC'):
+                frames = recording['video']
+                bvp = recording['bvp'][:]
+                times = recording['timestamp'][:]
+                if (frames.ndim != 4 or frames.shape[-1] != 3 or frames.dtype != np.uint8
+                        or bvp.shape != (len(frames),) or times.shape != bvp.shape
+                        or len(times) < 2 or not np.isfinite(times).all()
+                        or not np.isfinite(bvp).all() or np.any(np.diff(times) <= 0)):
+                    raise ValueError(f'Invalid video, BVP or timestamps in UBFC recording {name}')
+
+                times = times - times[0]
+                target_times = np.arange(int(times[-1] * 30) + 1) / 30
+                frame_positions = np.interp(target_times, times, np.arange(len(times)))
+                left_indices = frame_positions.astype(int)
+                weights = frame_positions - left_indices
+                right_indices = np.minimum(left_indices + 1, len(times) - 1)
+                resized = [cv2.resize(frame, (self.w, self.h), interpolation=cv2.INTER_AREA)
+                           for frame in frames[:]]
+                video = np.empty((3, len(target_times), self.h, self.w), dtype=np.uint8)
+                for i, (left, right, weight) in enumerate(zip(left_indices, right_indices, weights)):
+                    frame = cv2.addWeighted(resized[left], 1 - weight, resized[right], weight, 0)
+                    video[:, i] = frame.transpose(2, 0, 1)
+                wave = np.interp(target_times, times, bvp).astype(np.float32)
+
+                sample_dir = output_dir / name
+                sample_dir.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=sample_dir) as temp_dir:
+                    temp_file = Path(temp_dir) / 'sample.hdf5.tmp'
+                    with h5py.File(temp_file, 'w') as sample:
+                        sample['video_data'] = video
+                        sample['ecg_data'] = wave
+                    temp_file.replace(sample_dir / 'sample.hdf5')
 
     def preprocess_PURE(self):
         date_list = os.listdir(self.dataset_dir)
@@ -96,7 +142,8 @@ class PreprocessRppgDatasets:
 if __name__ == '__main__':
     args = argparse.ArgumentParser()
     args.add_argument('--dataset', type=str, default='')
-    args.add_argument('--dataset_dir', type=str, default='')
+    args.add_argument('--dataset_dir', type=str, default='', help='PURE directory or UBFC PhysBench HDF5 archive')
+    args.add_argument('--output_dir', type=str, help='directory for converted UBFC recordings')
     args.add_argument('--h', type=int, default=64)
     args.add_argument('--w', type=int, default=64)
     args = args.parse_args()

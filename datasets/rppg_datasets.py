@@ -192,6 +192,25 @@ class BaseDataset(Dataset):
 
         return sample_item
 
+class PreprocessedTarget(BaseDataset):
+    def get_data_list(self):
+        if self.train not in ('train_all', 'test_all'):
+            raise ValueError('PreprocessedTarget supports only full target domains')
+        for sample_dir, directories, filenames in os.walk(self.data_dir):
+            directories.sort()
+            if 'sample.hdf5' not in filenames:
+                continue
+            with h5py.File(os.path.join(sample_dir, 'sample.hdf5'), 'r') as sample_file:
+                video_length = sample_file['video_data'].shape[1]
+            sample_count = video_length // self.T if self.T != -1 else 1
+            for sample_idx in range(sample_count):
+                self.data_list.append({'location': sample_dir,
+                                       'start_idx': sample_idx * self.T if self.T != -1 else 0,
+                                       'video_length': video_length})
+        if not self.data_list:
+            raise ValueError(f'No preprocessed sample.hdf5 files found in {self.data_dir}')
+
+
 class PURE(BaseDataset):
     def __init__(self, data_dir='', train='train', T=-1, w=64, h=64, aug=''):
         super().__init__(data_dir, train, T, w, h, aug=aug)

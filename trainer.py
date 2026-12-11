@@ -48,8 +48,12 @@ class RppgEstimatorTrainer:
         self.save_path = f'{args.save_path}/{self.run_date}'
         
         ## dataloader NOTE: SELECT YOUR DATASET
-        self.all_datasets = self.args.datasets.split('_') # VIPL_BUAA_UBFC_PURE' => ['VIPL', 'BUAA', 'UBFC', 'PURE']
-        self.train_dataloaders = build_dataset(args, mode='train_all', batch_size=self.actual_batch_size)
+        self.all_datasets = self.args.datasets.split('_')
+        if not os.path.isfile(args.pretrained):
+            raise FileNotFoundError(f'Pretrained checkpoint not found: {args.pretrained}')
+        state_dict = torch.load(args.pretrained, map_location='cpu', weights_only=True)
+        self.rppg_estimator_stu.load_state_dict(state_dict)
+        self.rppg_estimator_teacher.load_state_dict(state_dict)
         self.val_dataloaders = build_dataset(args, mode='test_all', batch_size=1)
 
         ## optimizer
@@ -102,15 +106,20 @@ class RppgEstimatorTrainer:
             os.makedirs(self.save_rppg_path)
 
         all_dataset_first_name = ''.join([i[0] for i in self.all_datasets])
+        os.makedirs('logs', exist_ok=True)
         logging.basicConfig(filename=f'./logs/{self.args.model}_{all_dataset_first_name}_{self.args.num_rppg}_S{self.run_date}_N{self.current_date}.log',\
                             format='%(message)s', filemode='a')
         self.logger = logging.getLogger(f'./logs/{self.args.model}_{all_dataset_first_name}_{self.args.num_rppg}_S{self.run_date}_N{self.current_date}')
         self.logger.setLevel(logging.INFO)
 
         ## save proj_file to save_path
-        cur_file = os.getcwd()
-        cur_file_name = cur_file.split('/')[-1]
-        shutil.copytree(f'{cur_file}', f'{self.save_path}/{self.current_date}/{cur_file_name}', dirs_exist_ok=True)
+        project_dir = os.path.dirname(os.path.abspath(__file__))
+        code_path = os.path.join(self.save_path, self.current_date, 'code')
+        os.makedirs(code_path, exist_ok=True)
+        shutil.copy2(__file__, code_path)
+        for directory in ('archs', 'datasets', 'losses', 'utils'):
+            shutil.copytree(os.path.join(project_dir, directory), os.path.join(code_path, directory),
+                            ignore=shutil.ignore_patterns('__pycache__'), dirs_exist_ok=True)
 
         if start_dataset_idx != 0:
             if not os.path.exists(f'{self.save_ckpt_path}/rppg_estimator_stu_dataset_{start_dataset_idx-1}.pth'):
@@ -330,10 +339,8 @@ class RppgEstimatorTrainer:
 
         LOAD_DATASET = dataset_idx-1
         # LOAD_DATASET = 0 #! 注意，TTA设置下应当保证 teacher 每次加载的是 0 的 stu
-        self.rppg_estimator_stu.load_state_dict(torch.load(f'{self.save_ckpt_path}/rppg_estimator_stu_dataset_{LOAD_DATASET}.pth', map_location=self.device))
-        if dataset_idx == 1:
-            self.rppg_estimator_teacher.load_state_dict(torch.load(f'{self.save_ckpt_path}/rppg_estimator_stu_dataset_{LOAD_DATASET}.pth', map_location=self.device))
-        else:
+        if dataset_idx > 0:
+            self.rppg_estimator_stu.load_state_dict(torch.load(f'{self.save_ckpt_path}/rppg_estimator_stu_dataset_{LOAD_DATASET}.pth', map_location=self.device))
             self.rppg_estimator_teacher.load_state_dict(torch.load(f'{self.save_ckpt_path}/rppg_estimator_teacher_dataset_{LOAD_DATASET}.pth', map_location=self.device))
         
         self.rppg_estimator_stu.train()
@@ -553,11 +560,9 @@ class RppgEstimatorTrainer:
             f'prepare train, load ckpt and block gradient, start_dataset_idx: {start_dataset_idx}, gpu: {self.gpu_list}.\n'\
             f'dataset: {self.args.datasets}, num_rppg: {self.args.num_rppg}, model: {self.args.model}, loss: {self.loss_funcs_weight}.\n'\
             f'batch_size: {self.actual_batch_size}, lr: {self.args.lr}, optim: {self.args.optim}, scheduler: {self.args.scheduler}.')
-        if start_dataset_idx == 0:
-            self.logger.info(f'===== Training at the dataset : {self.all_datasets[0]} =====')
-            self.initial_train(dataset_idx=0)
+        self.logger.info(f'Pretrained source checkpoint: {self.args.pretrained}')
         mean_mae, mean_rmse, mean_sd, mean_r = [], [], [], []
-        for i in range(max(1, start_dataset_idx), len(self.all_datasets)):
+        for i in range(start_dataset_idx, len(self.all_datasets)):
             self.logger.info(f'===== TTA at the dataset : {self.all_datasets[i]} =====')
             cur_mae, cur_rmse, cur_sd, cur_r = self.continue_tta(dataset_idx=i)
             mean_mae.append(cur_mae)
@@ -572,9 +577,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     ## ! general params.
     parser.add_argument('--num_rppg', type=int, default=160, help='the number of rPPG')
-    parser.add_argument('--datasets', type=str, default='VIPL_UBFC_UBFCA_PURE_PUREA_BUAA_BUAAA', help='dataset')
-    parser.add_argument('--vipl_fold', type=int, default=-1, help='the fold of VIPL dataset, not used')
-    parser.add_argument('--save_path', type=str, default='path/to/your/save_dir', help='the path to save the model [ckpt, code, visulization]')
+    parser.add_argument('--datasets', type=str, default='UBFC_UBFCA_PURE_PUREA', help='ordered target domains, separated by underscores')
+    parser.add_argument('--pretrained', type=str, default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'checkpoints', 'rppg_estimator_stu_dataset_0.pth'), help='pretrained source state dictionary')
+    parser.add_argument('--ubfc_dir', type=str, help='preprocessed UBFC root, also used by UBFCA')
+    parser.add_argument('--pure_dir', type=str, help='preprocessed PURE root, also used by PUREA')
+    parser.add_argument('--save_path', type=str, default='runs', help='the path to save the model [ckpt, code, visulization]')
     parser.add_argument('--save_mode', type=str, default='all', help='save mode [all, best]')
 
     ## ! train params.

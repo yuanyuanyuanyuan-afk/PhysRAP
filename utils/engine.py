@@ -1,7 +1,8 @@
+import os
 import torch
 import numpy as np
 from torch.utils.data import DataLoader
-from datasets.rppg_datasets import VIPL, UBFC, PURE, BUAA, UBFCA, PUREA, BUAAA
+from datasets.rppg_datasets import PURE, PUREA, PreprocessedTarget
 from losses.NPLoss import Neg_Pearson
 from losses.CELoss import CrossEntropyKL
 from archs.ResNet3D import generate_model
@@ -25,16 +26,27 @@ def build_one_dataset(dataset_name, args, mode):
     num_rppg = mode_num_rppg[mode]
     train_mode = mode
 
+    target_roots = {'UBFC': 'ubfc_dir', 'UBFCA': 'ubfc_dir',
+                    'PURE': 'pure_dir', 'PUREA': 'pure_dir'}
+    if dataset_name not in target_roots:
+        raise ValueError(f'Unsupported target domain: {dataset_name}. VIPL data is not needed.')
+    path_argument = target_roots[dataset_name]
+    data_dir = getattr(args, path_argument, None) or dataset_path_map.get(dataset_name)
+    if not data_dir or not os.path.isdir(data_dir):
+        raise ValueError(f'Provide --{path_argument} pointing to preprocessed {dataset_name} data')
+
     if dataset_name == 'PURE':
-        dataset = PURE(data_dir=dataset_path_map[dataset_name], T=num_rppg,
+        dataset = PURE(data_dir=data_dir, T=num_rppg,
                        train=train_mode, w=args.img_size, h=args.img_size)
     # -------------------------------------------------------
     ## PURE-A dataset
     elif dataset_name == 'PUREA':
-        dataset = PUREA(data_dir=dataset_path_map[dataset_name], T=num_rppg,
+        dataset = PUREA(data_dir=data_dir, T=num_rppg,
                        train=train_mode, w=args.img_size, h=args.img_size)
     else:
-        raise NotImplementedError
+        dataset = PreprocessedTarget(data_dir=data_dir, T=num_rppg,
+                                     train=train_mode, w=args.img_size, h=args.img_size,
+                                     aug='figc' if dataset_name == 'UBFCA' else '')
 
     return dataset
 

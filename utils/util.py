@@ -9,7 +9,7 @@ some codes are from https://github.com/rotemtzaban/STIT.
 before using the face_align functions, you need to download the shape_predictor_68_face_landmarks.dat file to ./
 '''
 
-import torch, math, PIL, dlib, face_alignment, scipy
+import torch, math, PIL, dlib, scipy
 import scipy.ndimage
 import skimage.io as io
 import numpy as np
@@ -236,6 +236,8 @@ def compute_transform(filepath, predictor, detector=None, scale=1.0, fa=None):
 
 def crop_faces(IMAGE_SIZE, files, scale, center_sigma=0.0, xy_sigma=0.0, use_fa=False):
     if use_fa:
+        import face_alignment
+
         fa = face_alignment.FaceAlignment(face_alignment.LandmarksType._2D, flip_input=True)
         predictor = None
         detector = None
