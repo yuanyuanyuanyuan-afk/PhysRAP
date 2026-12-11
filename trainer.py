@@ -1,4 +1,5 @@
-import math
+import csv
+from pathlib import Path
 import torch, os
 import numpy as np
 
@@ -15,8 +16,8 @@ from matplotlib import pyplot as plt
 from tqdm import tqdm
 
 from utils.engine import build_dataset, build_optimizer, build_scheduler, build_criterion, build_model
-from utils.util import AvgrageMeter, pearson_correlation_coefficient, update_avg_meters, cal_psd_hr, \
-    augment_flip, augment_time_reversal, random_resized_crop, augment_gaussian_noise
+from utils.util import AvgrageMeter, pearson_correlation_coefficient, update_avg_meters, cal_psd_hr
+from utils.adaptation import adapt_batch
 
 
 def set_seed(seed=92):
@@ -54,6 +55,7 @@ class RppgEstimatorTrainer:
         state_dict = torch.load(args.pretrained, map_location='cpu', weights_only=True)
         self.rppg_estimator_stu.load_state_dict(state_dict)
         self.rppg_estimator_teacher.load_state_dict(state_dict)
+        self.rppg_estimator_teacher.requires_grad_(False)
         self.val_dataloaders = build_dataset(args, mode='test_all', batch_size=1)
 
         ## optimizer
@@ -327,16 +329,6 @@ class RppgEstimatorTrainer:
         """TTA the model && cal the metrics.
         """
         
-        def argumation(inputs):
-            # inputs : [B, T, C, H, W]
-            # outputs : argumation_inputs [N: [B, T, C, H, W]]
-            N = 10
-            aug_videos = []
-            available_augs = [augment_gaussian_noise, random_resized_crop, augment_flip, augment_time_reversal]
-            for _ in range(N):
-                aug_videos.append(random.choice(available_augs)(inputs))
-            return aug_videos
-
         LOAD_DATASET = dataset_idx-1
         # LOAD_DATASET = 0 #! 注意，TTA设置下应当保证 teacher 每次加载的是 0 的 stu
         if dataset_idx > 0:
@@ -365,148 +357,10 @@ class RppgEstimatorTrainer:
             clip_level_inputs = clip_level_inputs[:num_clip_per_video//self.args.batch_size*self.args.batch_size]
             clip_level_inputs = clip_level_inputs.view(-1, self.args.batch_size, C, self.args.num_rppg, H, W)
             #! TTA for each CLIP
-            for clip_idx, clip_input in enumerate(clip_level_inputs): # 0 -> T//160, clip_input \in [B, 160, C, H, W]
-                ## ! calcualte the augmentated samples, rPPGs, psds
-                augment_inputs = argumation(clip_input)
-                augment_psds = [] # [N: [B, 140]]
-                augment_rppgs = [] # [N : [B, T] ]
-                for augment_input in augment_inputs:
-                    output_rppg = self.rppg_estimator_teacher({'input_clip' : augment_input})['rPPG']
-                    output_psd_all_batch = []
-                    for batch_idx in range(augment_input.shape[0]):
-                        output_psd = cal_psd_hr(output_rppg[batch_idx], self.frame_rate, return_type='psd')
-                        output_psd_all_batch.append(output_psd) # output_psd : [140,]
-                    # output_psds [B, 140]
-                    output_psds = torch.stack(output_psd_all_batch, 0)
-                    augment_psds.append(output_psds)
-                    augment_rppgs.append(output_rppg)
-                augment_rppgs = torch.stack(augment_rppgs, 0) # [N, B, T]
-                augment_psds = torch.stack(augment_psds, 0) # [N, B, 140]
-                
-                
-                origional_rppg = self.rppg_estimator_stu({'input_clip' : clip_input})['rPPG']
-                origional_psds = []
-                for batch_idx in range(clip_input.shape[0]):
-                    output_psd = cal_psd_hr(origional_rppg[batch_idx], self.frame_rate, return_type='psd')
-                    origional_psds.append(output_psd) # output_psd : [140,]
-                origional_psds = torch.stack(origional_psds, 0) # [B, 140]
-                
-                ## ! pesudo label obtained by rppg signal uncertainty
-                all_batch_rppg_uncertainty = []
-                for batch_idx in range(clip_input.shape[0]):
-                    cur_batch_psd = augment_psds[:, batch_idx, :]
-                    cur_batch_rppg = augment_rppgs[:, batch_idx, :] # [N, 140]
-                    cur_batch_rppg = cur_batch_rppg / torch.norm(cur_batch_rppg, p=2, dim=1).unsqueeze(1) # [N, 140]
-                    cur_batch_origional_rppg = origional_rppg[batch_idx, :]
-                    cur_batch_origional_rppg = cur_batch_origional_rppg / torch.norm(cur_batch_origional_rppg, p=2)
-                    cur_batch_rppg_diff = cur_batch_rppg - cur_batch_origional_rppg
-                    cur_batch_rppg_uncertainty = torch.exp(cur_batch_rppg_diff.mean(1)) # [N,]
-                    all_batch_rppg_uncertainty.append(cur_batch_rppg_uncertainty)
-                all_batch_rppg_uncertainty = torch.stack(all_batch_rppg_uncertainty, 0) # [B, N]
-                
-                ## ! pesudo label obtained by psd signal uncertainty
-                pesudo_label_psd_hr = []
-                all_batch_psd_uncertainty = []
-                for batch_idx in range(clip_input.shape[0]):
-                    cur_batch_psd = augment_psds[:, batch_idx, :] # [N, 140]
-                    cur_batch_psd = cur_batch_psd / torch.norm(cur_batch_psd, p=2, dim=1).unsqueeze(1) # [N, 140]
-                    cur_batch_origional_psd = origional_psds[batch_idx, :]
-                    cur_batch_origional_psd = cur_batch_origional_psd / torch.norm(cur_batch_origional_psd, p=2)
-                    cur_batch_psd_diff = cur_batch_psd - cur_batch_origional_psd
-                    cur_batch_psd_uncertainty = torch.exp(cur_batch_psd_diff.mean(1)) # [N,]
-                    all_batch_psd_uncertainty.append(cur_batch_psd_uncertainty)
-                    pesudo_label_psd_per_batch = cur_batch_psd_uncertainty.unsqueeze(1) * cur_batch_psd # [N, 140]
-                    pesudo_label_psd_hr.append(pesudo_label_psd_per_batch.mean(0).max(0)[1] + 40)
-                all_batch_psd_uncertainty = torch.stack(all_batch_psd_uncertainty, 0) # [B, N]
-                pesudo_label_hr = torch.stack(pesudo_label_psd_hr, 0)
-                                    
-                # ## ! store the original params. dict
-                origional_params = {k: v.clone() for k, v in self.rppg_estimator_stu.named_parameters()}
-                
-                # # ## ! calculate the gradient of uncertantity to get FIM matrix I
-                            
-                uncertainty = all_batch_psd_uncertainty + all_batch_rppg_uncertainty # [B, N]
-                self.optimizer.zero_grad() #! zero the grad
-                uncertainty.mean(0).mean(0).backward() #! backward to get the gradient of uncertainty
-                with torch.no_grad():
-                    fisher_dict = {} # ! 就是在不确定度回传梯度之后所有参数的梯度
-                    for nm, m  in self.rppg_estimator_stu.named_modules():  ## previously used model, but now using self.model
-                        for npp, p in m.named_parameters():
-                            if npp in ['weight', 'bias'] and p.requires_grad:
-                                fisher_dict[f"{nm}.{npp}"] = p.grad.data.clone().view(-1)
-                    fisher_grads_name = list(fisher_dict.keys()) #! 每个参数的名字 len(M)
-                    fisher_grads = [fisher_dict[key] for key in fisher_grads_name] #! 每个参数的梯度 len(M)
-                    fim_matrix = torch.from_numpy(np.zeros((len(fisher_grads), len(fisher_grads)))) #! 初始化的FIM矩阵 MxM
-                    for i in range(len(fisher_grads)): #! 计算FIM矩阵，对角线表示模块的敏感度，非对角线表示模块间的关联性
-                        for j in range(len(fisher_grads)):
-                            param_i, param_j = fisher_grads[i], fisher_grads[j]
-                            sim_score = torch.sum(param_i.mean() * param_j.mean())
-                            fim_matrix[i, j] = sim_score.item()
-                    need_to_update = {}
-                    diag_fim = torch.diag(fim_matrix) #! 对角线 [M,]
-                    save_ratio = 0.8 #! 敏感度位于前1-save_ratio的更新，保留a%
-                    related_save_ratio = 0.2 #! 对于每个模块，选择关联度位于前related_save_ratio的不更新，保留a%
-                    threshold = torch.sort(diag_fim, descending=True)[0][int(diag_fim.shape[0] * (1 - save_ratio))] # 敏感度高于的a%的更新，保留1-a% 
-                    for i in range(diag_fim.shape[0]):
-                        if diag_fim[i] > threshold:
-                            need_to_update[f"{fisher_grads_name[i]}"] = origional_params[f"{fisher_grads_name[i]}"]
-                            for j in range(diag_fim.shape[0]):
-                                realted_threshold = torch.sort(fim_matrix[i], descending=True)[0][int(diag_fim.shape[0] * related_save_ratio)]
-                                if fim_matrix[i, j] > realted_threshold and j != i and fisher_grads_name[j] in need_to_update:
-                                    need_to_update.pop(f"{fisher_grads_name[j]}")
-                
-                ## ! Look for future, get the future_grad for the augmentated inputs
-                self.optimizer.zero_grad()
-                K = 4
-                for i in range(K):
-                    selected_inputs = random.choice(augment_inputs)
-                    selected_rppg = self.rppg_estimator_stu({'input_clip' : selected_inputs})['rPPG']
-                    fre_loss, kl_loss, train_mae = self.loss_funcs['ce_loss'](selected_rppg, pesudo_label_hr.detach())  # calculate the loss of KL divergence
-                    total_loss = fre_loss + kl_loss
-                    total_loss.backward()
-                future_grads = {}
-                for nm, m  in self.rppg_estimator_stu.named_modules():  ## previously used model, but now using self.model
-                    for npp, p in m.named_parameters():
-                        if npp in ['weight', 'bias'] and p.requires_grad:
-                            future_grads[f"{nm}.{npp}"] = p.grad.data.clone().view(-1)
-                    
-                
-                ## ! for rppg_estimator_stu / first_eval & optimize: [!!! both the pesudo_label loss and prior loss !!!]
-                self.optimizer.zero_grad()
-                rPPG = self.rppg_estimator_stu({'input_clip': clip_input})['rPPG']            
-                fre_loss, kl_loss, train_mae = self.loss_funcs['ce_loss'](rPPG, pesudo_label_hr.detach())  # calculate the loss of KL divergence
-                total_loss = fre_loss + kl_loss
-                total_loss.backward()
-                for nm, m  in self.rppg_estimator_stu.named_modules():  ## previously used model, but now using self.model
-                    for npp, p in m.named_parameters():
-                        if npp in ['weight', 'bias'] and p.requires_grad and f"{nm}.{npp}" in need_to_update:
-                            #! calculate the cos value 
-                            current_grad = p.grad.data.clone().view(-1)
-                            cos_value = torch.dot(current_grad, future_grads[f"{nm}.{npp}"]) /\
-                                        (torch.norm(current_grad) * torch.norm(future_grads[f"{nm}.{npp}"]))
-                            if cos_value > 0: #? denotes the angle is smaller than 90 degree, modify the gradient
-                                # ? future 到 current 的 投影模长
-                                weight = torch.norm(future_grads[f"{nm}.{npp}"]) * (cos_value - math.sqrt(2)/2) / torch.norm(current_grad)
-                                weight_exp = 1 / (1 + torch.exp(-weight))
-                                p.grad.data = p.grad.data * weight_exp
-                            else: #? denotes the angle is larger than 90 degree, refuse to update
-                                need_to_update.pop(f"{nm}.{npp}")
-                self.optimizer.step()
-                
-                ## ! reset the params. dict according to the original params. dict & threshold
-                for nm, m  in self.rppg_estimator_stu.named_modules():
-                    for npp, p in m.named_parameters():
-                        if npp in ['weight', 'bias'] and p.requires_grad and f"{nm}.{npp}" not in need_to_update:
-                            mask_fish = torch.ones_like(origional_params[f"{nm}.{npp}"])  # restore的比例 1就是100%回溯
-                            mask = mask_fish
-                            with torch.no_grad():
-                                p.data = origional_params[f"{nm}.{npp}"] * mask + p * (1.-mask)
-                
-                ## ! ema update the teacher model
-                alpha = 0.99
-                for param_teacher, param_student in zip(self.rppg_estimator_teacher.parameters(), self.rppg_estimator_stu.parameters()):
-                    param_teacher.data = alpha * param_teacher.data + (1 - alpha) * param_student.data
-            
+            for clip_input in clip_level_inputs:
+                adapt_batch(self.rppg_estimator_stu, self.rppg_estimator_teacher,
+                            clip_input, self.frame_rate, self.args.lr)
+
             #! for rppg_estimator_stu / final inference:
             torch.save(self.rppg_estimator_stu.state_dict(), os.path.join(self.save_ckpt_path, f'rppg_estimator_stu_dataset_{dataset_idx}_tmp.pth'))
             
@@ -547,7 +401,15 @@ class RppgEstimatorTrainer:
                 hr_gt.append(psd_gt_total / num_clip)
             
         ## save the results
-        cur_mae, cur_rmse, cur_sd, cur_r =  self.update_best(-1, hr_pred, hr_gt, val_type='clip')
+        domain = self.all_datasets[dataset_idx]
+        gt = np.asarray(hr_gt, dtype=np.float64)
+        pred = np.asarray(hr_pred, dtype=np.float64)
+        with (Path(self.save_path) / f'{domain}_hr.csv').open('w', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['recording', 'reference_bpm', 'predicted_bpm'])
+            for sample, reference, prediction in zip(tta_dataloader.dataset.data_list, gt, pred, strict=True):
+                writer.writerow([Path(sample['location']).name, reference, prediction])
+        cur_mae, cur_rmse, cur_sd, cur_r = self.update_best(-1, pred, gt, val_type='video')
         
         torch.save(self.rppg_estimator_stu.state_dict(), os.path.join(self.save_ckpt_path, f'rppg_estimator_stu_dataset_{dataset_idx}.pth'))
         torch.save(self.rppg_estimator_teacher.state_dict(), os.path.join(self.save_ckpt_path, f'rppg_estimator_teacher_dataset_{dataset_idx}.pth'))
@@ -558,8 +420,8 @@ class RppgEstimatorTrainer:
         self.prepare_train(start_dataset_idx, continue_log)
         self.logger.info(f'================================== Current Log Time : {self.current_date} ================================== \n'\
             f'prepare train, load ckpt and block gradient, start_dataset_idx: {start_dataset_idx}, gpu: {self.gpu_list}.\n'\
-            f'dataset: {self.args.datasets}, num_rppg: {self.args.num_rppg}, model: {self.args.model}, loss: {self.loss_funcs_weight}.\n'\
-            f'batch_size: {self.actual_batch_size}, lr: {self.args.lr}, optim: {self.args.optim}, scheduler: {self.args.scheduler}.')
+            f'dataset: {self.args.datasets}, num_rppg: {self.args.num_rppg}, model: {self.args.model}.\n'\
+            f'batch_size: {self.actual_batch_size}, CTTA update: Eq.12, lr: {self.args.lr}, loss: soft PSD cross entropy.')
         self.logger.info(f'Pretrained source checkpoint: {self.args.pretrained}')
         mean_mae, mean_rmse, mean_sd, mean_r = [], [], [], []
         for i in range(start_dataset_idx, len(self.all_datasets)):
@@ -569,6 +431,12 @@ class RppgEstimatorTrainer:
             mean_rmse.append(cur_rmse)
             mean_sd.append(cur_sd)
             mean_r.append(cur_r)
+        with (Path(self.save_path) / 'metrics.csv').open('w', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['domain', 'videos', 'MAE_bpm', 'RMSE_bpm', 'SD_bpm', 'Pearson_r'])
+            for i, metrics in enumerate(zip(mean_mae, mean_rmse, mean_sd, mean_r), start_dataset_idx):
+                writer.writerow([self.all_datasets[i], len(self.val_dataloaders[i].dataset), *metrics])
+            writer.writerow(['MEAN', '', *(np.mean(values) for values in (mean_mae, mean_rmse, mean_sd, mean_r))])
         self.logger.info(f'===== MEAN RESULTs at all datasets =====\n'\
                 f'MAE: {np.mean(mean_mae)}, RMSE: {np.mean(mean_rmse)}, SD: {np.mean(mean_sd)}, R: {np.mean(mean_r)}')
         

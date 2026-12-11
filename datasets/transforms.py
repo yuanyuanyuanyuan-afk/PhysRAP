@@ -1,6 +1,27 @@
+import math
+import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+
+def augmented_domain(clip):
+    """Apply the appendix D spatial transforms coherently to a T,H,W,C recording."""
+    gamma = np.random.uniform(0.5, 1.5)
+    sigma = np.random.uniform(0.5, 1.5)
+    height, width = clip.shape[1:3]
+    scale = np.random.uniform(0.5, 1.0)
+    h, w = math.ceil(scale * height), math.ceil(scale * width)
+    y, x = np.random.randint(height - h + 1), np.random.randint(width - w + 1)
+    flip = np.random.rand() < 0.5
+    output = np.empty(clip.shape, dtype=np.float32)
+    for index, frame in enumerate(clip):
+        if flip:
+            frame = frame[:, ::-1]
+        frame = np.power(np.clip(frame.astype(np.float32) / 255.0, 0, 1), gamma)
+        frame = cv2.GaussianBlur(frame, (5, 5), sigma)
+        output[index] = cv2.resize(frame[y:y+h, x:x+w], (width, height), interpolation=cv2.INTER_LINEAR)
+    return torch.from_numpy(output.transpose(3, 0, 1, 2))
 
 
 def resample_clip(video, length):

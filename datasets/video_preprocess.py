@@ -6,7 +6,7 @@ from PIL import Image
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 from utils.util import crop_faces
 
-def video_preprocess(dataset = "", root_dir = ""):
+def video_preprocess(dataset="", root_dir="", landmarks="dlib"):
     IMG_EXTENSIONS = [
         '.jpg', '.JPG', '.jpeg', '.JPEG',
         '.png', '.PNG', '.ppm', '.PPM', '.bmp', '.BMP', '.tiff'
@@ -44,15 +44,18 @@ def video_preprocess(dataset = "", root_dir = ""):
         return images
   
     if dataset == "PURE":
-        date_list = sorted(os.listdir(root_dir))
+        date_list = sorted(name for name in os.listdir(root_dir)
+                           if os.path.isfile(os.path.join(root_dir, name, name + '.json')))
+        use_fa = landmarks == 'fan'
+        crop_dir = 'align_crop_pic_fan' if use_fa else 'align_crop_pic'
         for date in date_list:
             # read video
             video_dir = os.path.join(root_dir, date, date)
-            video_save_dir = os.path.join(root_dir, date, 'align_crop_pic')
+            video_save_dir = os.path.join(root_dir, date, crop_dir)
             if not os.path.exists(video_save_dir):
                 os.makedirs(video_save_dir)
             else:
-                if len(os.listdir(video_save_dir)) == len(os.listdir(video_dir)):
+                if set(os.listdir(video_save_dir)) == set(os.listdir(video_dir)):
                     print(f'already processed {video_save_dir} -----------------')
                     continue
             files = []
@@ -68,7 +71,6 @@ def video_preprocess(dataset = "", root_dir = ""):
             scale = 0.8
             center_sigma = 1.0
             xy_sigma = 3.0
-            use_fa = False
 
             crops, orig_images, quads = crop_faces(image_size, files, scale, center_sigma, xy_sigma, use_fa)
 
@@ -86,5 +88,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--dataset', type=str, default='COHFACE', help='VIPL or UBFC or PURE or COHFACE')
     parser.add_argument('--dataset_dir', type=str, default='', help='dataset dir')
+    parser.add_argument('--landmarks', choices=('fan', 'dlib'), default='dlib')
     args = parser.parse_args()
-    video_preprocess(args.dataset, args.dataset_dir)
+    video_preprocess(args.dataset, args.dataset_dir, args.landmarks)

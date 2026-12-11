@@ -13,6 +13,8 @@ dataset_path_map = {
 }
 
 def _init_fn(seed=92):
+    import cv2
+    cv2.setNumThreads(1)
     np.random.seed(seed)
     
 def build_one_dataset(dataset_name, args, mode):
@@ -46,7 +48,7 @@ def build_one_dataset(dataset_name, args, mode):
     else:
         dataset = PreprocessedTarget(data_dir=data_dir, T=num_rppg,
                                      train=train_mode, w=args.img_size, h=args.img_size,
-                                     aug='figc' if dataset_name == 'UBFCA' else '')
+                                     aug='paper' if dataset_name == 'UBFCA' else '')
 
     return dataset
 

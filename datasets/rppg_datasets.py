@@ -98,36 +98,33 @@ class BaseDataset(Dataset):
         self.aug_gauss = True if 'g' in self.aug else False
         self.aug_speed = True if 's' in self.aug else False
         self.aug_resizedcrop = True if 'c' in self.aug else False
-        self.aug_reverse = True ## Don't use this with supervised
     
     def apply_transformations(self, clip, idcs, augment=True):
+        if self.aug == 'paper' and augment:
+            return transforms.augmented_domain(clip[idcs]), idcs, 1.0
         speed = 1.0
-        if True:
-            ## Time resampling
-            if self.aug_speed and np.random.rand() < 0.9:
-                clip, idcs, speed = transforms.augment_speed(clip, idcs, self.T, self.speed_slow, self.speed_fast) # clip: (T, H, W, C) -> (C, T, H, W)
-            else:
-                clip = clip[idcs].transpose(3, 0, 1, 2) # (T, H, W, C) -> (C, T, H, W)
+        ## Time resampling
+        if self.aug_speed and np.random.rand() < 0.9:
+            clip, idcs, speed = transforms.augment_speed(clip, idcs, self.T, self.speed_slow, self.speed_fast) # clip: (T, H, W, C) -> (C, T, H, W)
+        else:
+            clip = clip[idcs].transpose(3, 0, 1, 2) # (T, H, W, C) -> (C, T, H, W)
 
-            ## Randomly horizontal flip
-            if self.aug_flip:
-                clip = transforms.augment_horizontal_flip(clip)
+        ## Randomly horizontal flip
+        if self.aug_flip:
+            clip = transforms.augment_horizontal_flip(clip)
 
-            ## Randomly reverse time
-            if self.aug_reverse:
-                clip = transforms.augment_time_reversal(clip)
 
-            ## Illumination noise
-            if self.aug_illum:
-                clip = transforms.augment_illumination_noise(clip)
+        ## Illumination noise
+        if self.aug_illum:
+            clip = transforms.augment_illumination_noise(clip)
 
-            ## Gaussian noise for every pixel
-            if self.aug_gauss:
-                clip = transforms.augment_gaussian_noise(clip)
+        ## Gaussian noise for every pixel
+        if self.aug_gauss:
+            clip = transforms.augment_gaussian_noise(clip)
 
-            ## Random resized cropping
-            if self.aug_resizedcrop:
-                clip = transforms.random_resized_crop(clip)
+        ## Random resized cropping
+        if self.aug_resizedcrop:
+            clip = transforms.random_resized_crop(clip)
 
         clip = np.clip(clip, 0, 255)
         clip = clip / 255
@@ -178,7 +175,7 @@ class BaseDataset(Dataset):
         # print(f'shape of wave: {wave.shape}')
 
         # resize to hxw
-        if [self.h, self.w] != video_x_aug.shape[1:3]:
+        if (self.h, self.w) != tuple(video_x_aug.shape[-2:]):
             video_x_aug = torch.nn.functional.interpolate(video_x_aug, size=(self.h, self.w), mode='bilinear', align_corners=False)
 
         wave = wave - wave.mean()
@@ -216,7 +213,11 @@ class PURE(BaseDataset):
         super().__init__(data_dir, train, T, w, h, aug=aug)
         
     def get_data_list(self):
-        date_list = os.listdir(self.data_dir)
+        date_list = [name for name in os.listdir(self.data_dir)
+                     if os.path.isfile(os.path.join(self.data_dir, name, 'sample.hdf5'))
+                     or (len(name) == 5 and name[2] == '-' and name[:2].isdigit() and name[3:].isdigit())]
+        if not date_list:
+            raise ValueError(f'No PURE recordings found in {self.data_dir}')
         date_list.sort()
         train_list = ['06-01', '06-03', '06-04', '06-05', '06-06', '08-01', '08-02', '08-03', '08-04', '08-05', '08-06',\
                     '05-01', '05-02', '05-03', '05-04', '05-05', '05-06', '01-01', '01-02', '01-03', '01-04', '01-05', '01-06',\
@@ -245,4 +246,4 @@ class PURE(BaseDataset):
 
 class PUREA(PURE):
     def __init__(self, data_dir='', train='train', T=-1, w=64, h=64):
-        super().__init__(data_dir, train, T, w, h, aug='figc')
+        super().__init__(data_dir, train, T, w, h, aug='paper')

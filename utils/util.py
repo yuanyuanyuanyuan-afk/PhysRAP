@@ -11,7 +11,7 @@ before using the face_align functions, you need to download the shape_predictor_
 
 import torch, math, PIL, dlib, scipy
 import scipy.ndimage
-import skimage.io as io
+from inspect import signature
 import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter1d
@@ -72,43 +72,22 @@ def pearson_correlation_coefficient(preds, labels):
 
 def cal_psd_hr(output, Fs, return_type):
     
-    cur_device = output.device
-    
-    def compute_complex_absolute_given_k(output, k, N):
-        two_pi_n_over_N = 2 * math.pi * torch.arange(0, N, dtype=torch.float) / N
-        hanning = torch.from_numpy(np.hanning(N)).type(torch.FloatTensor).view(1, -1)
-
-        k = k.type(torch.FloatTensor).to(cur_device)
-        two_pi_n_over_N = two_pi_n_over_N.to(cur_device)
-        hanning = hanning.to(cur_device)
-        
-        output = output.view(1, -1) * hanning
-        output = output.view(1, 1, -1).type(torch.cuda.FloatTensor)
-        k = k.view(1, -1, 1)
-        two_pi_n_over_N = two_pi_n_over_N.view(1, 1, -1)
-        complex_absolute = torch.sum(output * torch.sin(k * two_pi_n_over_N), dim=-1) ** 2 \
-                           + torch.sum(output * torch.cos(k * two_pi_n_over_N), dim=-1) ** 2
-        return complex_absolute
-    
-    output = output.view(1, -1)
-    
-    N = output.size()[1]
-    bpm_range = torch.arange(40, 180, dtype=torch.float)
-    unit_per_hz = Fs / N
-    feasible_bpm = bpm_range / 60.0
-    k = feasible_bpm / unit_per_hz
-    
-    # only calculate feasible PSD range [0.7,4]Hz
-    complex_absolute = compute_complex_absolute_given_k(output, k, N)
-    complex_absolute = (1.0 / complex_absolute.sum()) * complex_absolute
-    complex_absolute = complex_absolute.view(-1)
-    whole_max_val, whole_max_idx = complex_absolute.max(0) # max返回（values, indices）
-    whole_max_idx = whole_max_idx.type(torch.float) # 功率谱密度的峰值对应频率即为心率
-
+    """Hann-windowed power at 40–179 bpm, for each signal on the last axis."""
+    n = output.shape[-1]
+    ts = torch.arange(n, device=output.device, dtype=output.dtype)
+    bpm = torch.arange(40, 180, device=output.device, dtype=output.dtype)
+    phase = (2 * math.pi / (60 * Fs)) * bpm[:, None] * ts
+    window = torch.hann_window(n, periodic=False, dtype=output.dtype, device=output.device)
+    signal = output * window
+    power = (signal.unsqueeze(-2) * phase.sin()).sum(-1).square()
+    power = power + (signal.unsqueeze(-2) * phase.cos()).sum(-1).square()
+    psd = power / power.sum(-1, keepdim=True).clamp_min(torch.finfo(power.dtype).tiny)
     if return_type == 'psd':
-        return complex_absolute
-    elif return_type == 'hr':
-        return whole_max_idx + 40	# Analogous Softmax operator
+        return psd
+    if return_type == 'hr':
+        return psd.argmax(-1).to(output.dtype) + 40
+    raise ValueError(f'Unknown PSD output type: {return_type}')
+
 
 # functions below are used to align the video frames
 
@@ -117,9 +96,9 @@ def get_landmark(filepath, predictor, detector=None, fa=None):
     :return: np.array shape=(68, 2)
     """
     if fa is not None:
-        image = io.imread(filepath)
-        lms, _, bboxes = fa.get_landmarks(image, return_bboxes=True)
-        return None if len(lms) == 0 else lms[0]
+        image = np.asarray(filepath) if isinstance(filepath, PIL.Image.Image) else str(filepath)
+        landmarks = fa.get_landmarks_from_image(image)
+        return landmarks[0] if landmarks is not None and len(landmarks) else None
     if detector is None:
         detector = dlib.get_frontal_face_detector()
     if isinstance(filepath, PIL.Image.Image):
@@ -164,7 +143,7 @@ def crop_image(filepath, output_size, quad, enable_padding=False):
     shrink = int(np.floor(qsize / output_size * 0.5))
     if shrink > 1:
         rsize = (int(np.rint(float(img.size[0]) / shrink)), int(np.rint(float(img.size[1]) / shrink)))
-        img = img.resize(rsize, PIL.Image.ANTIALIAS)
+        img = img.resize(rsize, getattr(PIL.Image, "Resampling", PIL.Image).LANCZOS)
         quad /= shrink
         qsize /= shrink
     # Crop.
@@ -196,7 +175,7 @@ def crop_image(filepath, output_size, quad, enable_padding=False):
     # Transform.
     img = img.transform((transform_size, transform_size), PIL.Image.QUAD, (quad + 0.5).flatten(), PIL.Image.BILINEAR)
     if output_size < transform_size:
-        img = img.resize((output_size, output_size), PIL.Image.ANTIALIAS)
+        img = img.resize((output_size, output_size), getattr(PIL.Image, "Resampling", PIL.Image).LANCZOS)
     return img
 
 def compute_transform(filepath, predictor, detector=None, scale=1.0, fa=None):
@@ -238,7 +217,10 @@ def crop_faces(IMAGE_SIZE, files, scale, center_sigma=0.0, xy_sigma=0.0, use_fa=
     if use_fa:
         import face_alignment
 
-        fa = face_alignment.FaceAlignment(face_alignment.LandmarksType._2D, flip_input=True)
+        types = face_alignment.LandmarksType
+        two_d = types.TWO_D if hasattr(types, 'TWO_D') else types._2D
+        options = {'compile': False} if 'compile' in signature(face_alignment.FaceAlignment).parameters else {}
+        fa = face_alignment.FaceAlignment(two_d, flip_input=True, **options)
         predictor = None
         detector = None
     else:
@@ -324,16 +306,12 @@ def calc_alignment_coefficients(pa, pb):
     return np.array(res).reshape(8)
 
 def augment_flip(clip):
-    if torch.rand(1) > 0.8:
-        clip = torch.flip(clip, [4])
-        clip = torch.flip(clip, [3])
-    return clip
+    return clip.flip((-1,))
 
 
 def augment_time_reversal(clip):
-    if torch.rand(1) > 0.8:
-        clip = torch.roll(clip, clip.shape[2] // 4, 2)
-    return clip
+    return clip.flip((2,))
+
 
 def resize_clip(clip, length):
     '''
@@ -347,31 +325,18 @@ def resize_clip(clip, length):
     clip = F.interpolate(clip, (T, length, length), mode='trilinear', align_corners=False)
     return clip
 
-def random_resized_crop(clip, crop_scale_lims=[0.4, 1]):
-    ''' Randomly crop a subregion of the video and resize it back to original size.
-    Arguments:
-        clip (np.array): expects [B,C,T,H,W]
-    Returns:
-        clip (np.array): same dimensions as input
-    '''
-    crop_scale = np.random.uniform(crop_scale_lims[0], crop_scale_lims[1])
-    crop_length = np.round(crop_scale * clip.shape[3]).astype(int)
-    crop_start_lim = np.max(clip.shape[3] - (crop_length), 0)
-    x1 = np.random.randint(0, crop_start_lim+1)
-    y1 = x1
-    x2 = x1 + crop_length
-    y2 = y1 + crop_length
-    cropped_clip = clip[:,:,:,y1:y2,x1:x2]
-    resized_clip = resize_clip(cropped_clip, clip.shape[3])
-    return resized_clip
+def random_resized_crop(clip, crop_scale_lims=(0.5, 1.0)):
+    height, width = clip.shape[-2:]
+    scale = np.random.uniform(*crop_scale_lims)
+    h, w = math.ceil(height * scale), math.ceil(width * scale)
+    y = np.random.randint(height - h + 1)
+    x = np.random.randint(width - w + 1)
+    cropped = clip[..., y:y+h, x:x+w]
+    return F.interpolate(cropped, (clip.shape[2], height, width), mode='trilinear', align_corners=False)
+
 
 def augment_gaussian_noise(clip):
-    B, C, T, H, W = clip.shape
-    device = clip.device
-    clip_noise = torch.normal(0, 5 / 255, (B, H, W)).to(device)
-    clip_noise = clip_noise.unsqueeze(1).unsqueeze(1)    
-    clip = clip + clip_noise
-    return clip
+    return clip + torch.randn_like(clip) * math.sqrt(0.1)
 
 
 def gaussian_kernel2d(kernel_size, sigma):

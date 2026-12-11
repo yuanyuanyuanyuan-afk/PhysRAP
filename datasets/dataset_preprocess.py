@@ -23,6 +23,7 @@ class PreprocessRppgDatasets:
         self.dataset = args.dataset
         self.dataset_dir = args.dataset_dir
         self.output_dir = args.output_dir
+        self.landmarks = getattr(args, 'landmarks', 'dlib')
         self.h = args.h
         self.w = args.w
 
@@ -30,14 +31,13 @@ class PreprocessRppgDatasets:
         # read video
         cv2.ocl.setUseOpenCL(False)
         cv2.setNumThreads(0)
-        video_x = np.zeros((len(frame_path), self.h, self.w, 3))
+        video_x = np.empty((len(frame_path), self.h, self.w, 3), dtype=np.float32)
         for i, frame in enumerate(frame_path):
             imageBGR = cv2.imread(frame)
-            try:
-                imageRGB = cv2.cvtColor(imageBGR, cv2.COLOR_BGR2RGB)
-            except:
-                print(f'error in {frame}')
-            video_x[i, :, :, :] = cv2.resize(imageRGB, (self.h, self.w), interpolation=cv2.INTER_CUBIC) # T, H, W, C
+            if imageBGR is None:
+                raise ValueError(f'Unreadable cropped frame: {frame}')
+            imageRGB = cv2.cvtColor(imageBGR, cv2.COLOR_BGR2RGB)
+            video_x[i] = cv2.resize(imageRGB, (self.w, self.h), interpolation=cv2.INTER_CUBIC) # T, H, W, C
         
         # resample when the difference of fps is larger than 1
         target_len = int(len(video_x) * target_fps / cur_fps)
@@ -104,11 +104,12 @@ class PreprocessRppgDatasets:
                     temp_file.replace(sample_dir / 'sample.hdf5')
 
     def preprocess_PURE(self):
-        date_list = os.listdir(self.dataset_dir)
+        date_list = [name for name in os.listdir(self.dataset_dir)
+                     if (Path(self.dataset_dir) / name / (name + '.json')).is_file()]
         date_list.sort()
         for date in date_list:
             # read video
-            pic_type = 'align_crop_pic'
+            pic_type = 'align_crop_pic_fan' if self.landmarks == 'fan' else 'align_crop_pic'
             video_dir = os.path.join(self.dataset_dir, date, pic_type)
             # read label
             json_file = os.path.join(self.dataset_dir, date, date + ".json")
@@ -133,19 +134,25 @@ class PreprocessRppgDatasets:
             sample = {}
             sample["video_data"] = video_x.transpose(3, 0, 1, 2) # (C, T, H, W)
             sample["ecg_data"] = ecg_signals
-            print(f'\rsaving {self.dataset_dir}/{date}/sample.hdf5', end='')
-            with h5py.File(f'{self.dataset_dir}/{date}/sample.hdf5', 'w') as f:
-                for key in sample.keys():
-                    f.create_dataset(key, data=sample[key])
+            folder = Path(self.output_dir or self.dataset_dir) / date
+            folder.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=folder) as tmp:
+                path = Path(tmp) / 'sample.hdf5'
+                with h5py.File(path, 'w') as f:
+                    f.attrs['landmarks'] = self.landmarks
+                    for key, values in sample.items():
+                        f.create_dataset(key, data=values)
+                path.replace(folder / 'sample.hdf5')
 
 
 if __name__ == '__main__':
     args = argparse.ArgumentParser()
     args.add_argument('--dataset', type=str, default='')
     args.add_argument('--dataset_dir', type=str, default='', help='PURE directory or UBFC PhysBench HDF5 archive')
-    args.add_argument('--output_dir', type=str, help='directory for converted UBFC recordings')
-    args.add_argument('--h', type=int, default=64)
-    args.add_argument('--w', type=int, default=64)
+    args.add_argument('--output_dir', type=str, help='directory for converted recordings (PURE defaults to its input root)')
+    args.add_argument('--h', type=int, default=128)
+    args.add_argument('--w', type=int, default=128)
+    args.add_argument('--landmarks', choices=('fan', 'dlib'), default='dlib', help='crop set for PURE')
     args = args.parse_args()
 
     preprocess = PreprocessRppgDatasets(args)
