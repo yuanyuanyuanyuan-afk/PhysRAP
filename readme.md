@@ -14,19 +14,19 @@ Main code of [**To Remember, To Adapt, To Preempt: A Continual Test-Time Adaptat
 
 ##### 1 video preprocess
 
-For raw PURE recordings, use the optional `face_alignment` package to crop faces with FAN.
+Raw PURE and UBFC preprocessing use the bundled [dlib 68-point face landmark model](https://github.com/davisking/dlib-models#shape_predictor_68_face_landmarksdatbz2). To crop raw PURE recordings, run
 
 ```shell
-python ./datasets/video_preprocess.py --dataset PURE --dataset_dir /path/to/PURE --landmarks fan
+python ./datasets/video_preprocess.py --dataset PURE --dataset_dir /path/to/PURE --landmarks dlib
 ```
 
 ##### 2 dataset preprocess
 
-For PURE, prepare the cropped recordings in place:
+Package the dlib-cropped PURE recordings as HDF5.
 
 ```shell
-python ./datasets/dataset_preprocess.py --dataset PURE --dataset_dir /path/to/PURE --landmarks fan \
-  --output_dir ./runs/data/pure_fan
+python ./datasets/dataset_preprocess.py --dataset PURE --dataset_dir /path/to/PURE --landmarks dlib \
+  --output_dir ./runs/data/pure_dlib
 ```
 
 For raw UBFC-rPPG, point the converter at `DATASET_2`. Each `subject*/vid.avi`
@@ -38,13 +38,13 @@ The PhysRAP paper describes this dataset size without listing per-video evaluati
 
 ```shell
 .venv/bin/python datasets/dataset_preprocess.py --dataset UBFC \
-  --dataset_dir /big_data1/UBFC_DATASET/DATASET_2 --output_dir /home/yjx/UBFC_yjx \
-  --predictor /home/yjx/PhysRAP1/shape_predictor_68_face_landmarks.dat --workers 4
+  --dataset_dir /path/to/UBFC/DATASET_2 --output_dir ./runs/data/ubfc_dlib \
+  --workers 4
 ```
 
 Raw inputs are opened read-only. Each output subject directory contains
 `align_crop_pic/00000.png` onwards (128×128 RGB at the source frame rate) and
-`sample.hdf5` (30 Hz video and BVP). Pass `--ubfc_dir /home/yjx/UBFC_yjx`
+`sample.hdf5` (30 Hz video and BVP). Pass `--ubfc_dir ./runs/data/ubfc_dlib`
 to train or evaluate. Rerunning the same conversion reuses completed subjects.
 The raw path follows the [EraserTTA PhysRAP implementation](https://github.com/xjtucsy/EraserTTA/tree/main/other_methods/PhysRAP/datasets)
 for dlib 68-point crop geometry and mean-frame-rate resampling. PhysRAP §4.3

@@ -18,6 +18,9 @@ import numpy as np
 from tqdm import tqdm
 from scipy.io import loadmat
 
+DEFAULT_PREDICTOR = Path(__file__).resolve().parents[1] / 'shape_predictor_68_face_landmarks.dat'
+
+
 class PreprocessRppgDatasets:
     def __init__(self, args) -> None:
         self.dataset = args.dataset
@@ -26,7 +29,7 @@ class PreprocessRppgDatasets:
         self.landmarks = getattr(args, 'landmarks', 'dlib')
         self.h = args.h
         self.w = args.w
-        self.predictor = getattr(args, 'predictor', 'shape_predictor_68_face_landmarks.dat')
+        self.predictor = getattr(args, 'predictor', DEFAULT_PREDICTOR)
         self.workers = getattr(args, 'workers', 1)
 
     def read_video(self, frame_path, cur_fps, target_fps=30):
@@ -165,7 +168,7 @@ if __name__ == '__main__':
     args.add_argument('--h', type=int, default=128)
     args.add_argument('--w', type=int, default=128)
     args.add_argument('--landmarks', choices=('fan', 'dlib'), default='dlib', help='crop set for PURE')
-    args.add_argument('--predictor', default='shape_predictor_68_face_landmarks.dat',
+    args.add_argument('--predictor', default=DEFAULT_PREDICTOR,
                       help='dlib 68-landmark model for raw UBFC')
     args.add_argument('--workers', type=int, default=1, help='raw UBFC recordings to process in parallel')
     args = args.parse_args()

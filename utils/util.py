@@ -6,12 +6,13 @@ utils.py contains the following snippets:
 
 some codes are from https://github.com/rotemtzaban/STIT.
 
-before using the face_align functions, you need to download the shape_predictor_68_face_landmarks.dat file to ./
+The repository includes the dlib 68-point predictor used for face alignment.
 '''
 
 import torch, math, PIL, dlib, scipy
 import scipy.ndimage
 from inspect import signature
+from pathlib import Path
 import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter1d
@@ -225,7 +226,8 @@ def crop_faces(IMAGE_SIZE, files, scale, center_sigma=0.0, xy_sigma=0.0, use_fa=
         detector = None
     else:
         fa = None
-        predictor = dlib.shape_predictor('./shape_predictor_68_face_landmarks.dat')
+        model_path = Path(__file__).resolve().parents[1] / 'shape_predictor_68_face_landmarks.dat'
+        predictor = dlib.shape_predictor(str(model_path))
         detector = dlib.get_frontal_face_detector()
 
     transforms = (compute_transform(path, predictor, detector=detector, scale=scale, fa=fa)

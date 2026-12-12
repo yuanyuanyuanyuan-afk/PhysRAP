@@ -1,6 +1,7 @@
 """Convert read-only UBFC-rPPG DATASET_2 recordings into PhysRAP samples."""
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+import filecmp
 from pathlib import Path
 import re
 import sys
@@ -56,7 +57,15 @@ def convert_subject(subject, output, predictor_path, h, w):
         raise ValueError(f'Refusing symlink output {destination}')
     if destination.exists():
         with h5py.File(destination / 'sample.hdf5', 'r') as sample:
-            if (all(sample.attrs.get(key) == value for key, value in attrs.items())
+            expected = attrs.copy()
+            previous_path = sample.attrs.get('predictor')
+            if previous_path and previous_path != str(predictor_path):
+                previous = Path(previous_path)
+                if (previous.is_file()
+                        and previous.stat().st_mtime_ns == sample.attrs.get('predictor_mtime_ns')
+                        and filecmp.cmp(previous, predictor_path, shallow=False)):
+                    expected.update(predictor=previous_path, predictor_mtime_ns=previous.stat().st_mtime_ns)
+            if (all(sample.attrs.get(key) == value for key, value in expected.items())
                     and sample['video_data'].shape == (3, target_len, h, w)
                     and sample['ecg_data'].shape == (target_len,)
                     and len(list((destination / 'align_crop_pic').glob('*.png'))) == len(times)):
